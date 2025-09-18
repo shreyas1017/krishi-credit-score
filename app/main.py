@@ -1,14 +1,13 @@
 # app/main.py
 from fastapi import FastAPI, Depends, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 import pandas as pd
 from shapely.geometry import Polygon
 
-from . import models, schemas, feature_engineering, utils
+from . import models, schemas, utils
 from .database import SessionLocal, engine
-# --- THIS IS PART OF THE FIX ---
-# We REMOVE land_use_checker from the imports
 from .data_pipelines import polygon_generator, sentinel_connector, weather_connector
 from .ml import prediction
 
@@ -19,17 +18,21 @@ KRISHI_MODEL_PATH = "model_artefacts/krishi_model.xgb"
 FINANCIAL_MODEL_PATH = "model_artefacts/financial_model.xgb"
 
 models.Base.metadata.create_all(bind=engine)
-app = FastAPI(title="Krishi-Credit Score API", version="5.3.0 (Final Demo)")
+app = FastAPI(title="Krishi-Credit Score API", version="6.0.0 (Definitive Demo)")
+
+# --- CORS MIDDLEWARE ---
+origins = ["http://localhost", "http://localhost:3000", "http://localhost:5173"]
+app.add_middleware(
+    CORSMiddleware, allow_origins=origins, allow_credentials=True,
+    allow_methods=["*"], allow_headers=["*"],
+)
 
 def get_db():
     db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+    try: yield db
+    finally: db.close()
 
 def preprocess_financial_features(request_data: schemas.ScoreRequest) -> dict:
-    # (This function is correct and remains the same)
     financial_data = {
         'age': request_data.age, 'education_level': request_data.education_level,
         'land_acres': request_data.land_acres, 'land_ownership': request_data.land_ownership,
@@ -58,13 +61,10 @@ def generate_hybrid_score(request: schemas.ScoreRequest, db: Session = Depends(g
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    # --- THIS IS THE FIX ---
-    # 2. The Land Use Validation section has been completely REMOVED for stability.
-
-    # 3. Fetch Snapshot Data
+    # 2. Fetch Snapshot Data
     satellite_data = sentinel_connector.get_snapshot_ndvi(polygon_coords)
     
-    # 4. Determine Krishi Score (Provisional or ML)
+    # 3. Determine Krishi Score (Provisional or ML)
     krishi_score: float
     if satellite_data.get("avg_ndvi", 0) < BARE_SOIL_NDVI_THRESHOLD:
         krishi_score = PROVISIONAL_SCORE
@@ -72,14 +72,21 @@ def generate_hybrid_score(request: schemas.ScoreRequest, db: Session = Depends(g
     else:
         score_type = "ml_generated"
         weather_data = weather_connector.get_weather_data(lat=lat_dd, lon=lon_dd, start_date=(datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d"), end_date=datetime.now().strftime("%Y-%m-%d"))
-        feature_dict = feature_engineering.create_snapshot_features(weather_data, satellite_data, land_acres=request.land_acres)
+        
+        feature_dict = {
+            "total_rainfall_last_12m": weather_data.get("total_rainfall_mm", 0),
+            "avg_temp_last_12m": weather_data.get("avg_temperature_celsius", 0),
+            "avg_ndvi_last_12m": satellite_data.get("avg_ndvi", 0),
+            "farm_size_acres": request.land_acres
+        }
+        
         krishi_score = prediction.predict_krishi_score(KRISHI_MODEL_PATH, feature_dict)
 
-    # 5. Get Financial Score
+    # 4. Get Financial Score
     financial_features = preprocess_financial_features(request)
     financial_score = prediction.predict_financial_score(FINANCIAL_MODEL_PATH, financial_features)
 
-    # 6. Combine, Save, and Return
+    # 5. Combine, Save, and Return
     final_score = round((0.7 * krishi_score) + (0.3 * financial_score), 2)
     
     new_farmer = models.Farmer(name=request.farmer_name, phone_number=request.phone_number)
