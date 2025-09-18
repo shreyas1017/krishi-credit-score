@@ -12,7 +12,7 @@ from .data_pipelines import polygon_generator, sentinel_connector, weather_conne
 from .ml import prediction
 
 # --- Constants ---
-PROVISIONAL_SCORE = 600.0
+PROVISIONAL_SCORE = 350.0
 BARE_SOIL_NDVI_THRESHOLD = 0.25
 KRISHI_MODEL_PATH = "model_artefacts/krishi_model.xgb"
 FINANCIAL_MODEL_PATH = "model_artefacts/financial_model.xgb"
